@@ -10,7 +10,7 @@
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 // Run it twice and the two outputs are byte for byte the same.
 
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,8 +29,25 @@ const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
 // Start from a clean output directory, so a stale file from an earlier run
 // can never survive into this one and break the two-runs-match rule.
-rmSync(out, { recursive: true, force: true });
+// Clear only the entries inside it: in the grader /output is a mount point
+// the program's user cannot remove, rename or chmod, so removing the
+// directory itself fails with EACCES and exits 1.
 mkdirSync(out, { recursive: true });
+for (const entry of readdirSync(out)) {
+  const path = join(out, entry);
+  // A copied game/ tree keeps the repo copy's read-only modes, so a later
+  // run could not unlink inside it: make its directories writable first.
+  makeTreeWritable(path);
+  rmSync(path, { recursive: true, force: true });
+}
+
+/** Give a stale output entry's directories write permission, so rmSync can clear it. */
+function makeTreeWritable(path: string): void {
+  const st = lstatSync(path);
+  if (!st.isDirectory()) return;
+  for (const e of readdirSync(path)) makeTreeWritable(join(path, e));
+  chmodSync(path, 0o755);
+}
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
 mkdirSync(join(out, 'screenshots'), { recursive: true });
 if (existsSync(join(here, 'screenshots'))) {
@@ -52,6 +69,10 @@ const caps: DossierCaps = {
 
 try {
   writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
+  // The grader reads /output as another user: make the dossier readable
+  // by anyone regardless of the process umask (the copied game files are
+  // already world-readable from the read-only repo copy).
+  chmodSync(join(out, 'dossier.json'), 0o644);
 } catch (err) {
   if (!(err instanceof DossierError)) throw err;
   // buildDossier stops at its first refusal; print every one, each path
